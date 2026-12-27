@@ -65,3 +65,7 @@ It downloads the current job from the printer over FTPS, reads the object IDs fr
 - The printer uses a self-signed certificate that this tool doesn't verify, so use it only on a network you trust.
 
 This is an unofficial project, not affiliated with or endorsed by any printer maker. Use it at your own risk.
+
+## License
+
+[GPL-3.0](LICENSE). You're free to use, change and share this. If you distribute it or a modified version, you must share the source under the same license.
