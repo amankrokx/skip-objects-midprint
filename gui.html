@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Skip objects mid-print</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#ccc, #444); --go: light-dark(#1769aa, #6db7f2); --bad: light-dark(#b3261e, #ff8a80); }
+  body { font: 16px system-ui, sans-serif; max-width: 760px; margin: 24px auto; padding: 0 16px; }
+  h1 { font-size: 1.3rem; }
+  form { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+  label { display: grid; gap: 4px; font-size: .85rem; }
+  label.row { display: flex; align-items: center; }
+  input:not([type=checkbox]), button { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; }
+  button { cursor: pointer; } button:disabled { cursor: default; opacity: .5; }
+  #skip { background: #b3261e; color: #fff; border: 0; padding: 10px 18px; }
+  #msg { min-height: 1.5em; } #msg.bad { color: var(--bad); }
+  #main { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 560px) { #main { grid-template-columns: 1fr; } }
+  svg { width: 100%; border: 1px solid var(--line); border-radius: 6px; }
+  rect { fill: var(--go); fill-opacity: .25; stroke: var(--go); stroke-width: 1; cursor: pointer; }
+  rect.on { fill: #b3261e; stroke: #b3261e; fill-opacity: .6; }
+  rect.finished, rect.skipped { fill: gray; stroke: gray; cursor: default; }
+  rect.skipped { stroke-dasharray: 4; }
+  text { fill: currentColor; font-size: 9px; text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+  #list label { display: flex; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 1rem; }
+  #list span { overflow-wrap: anywhere; flex: 1; } #list small { opacity: .7; }
+  [hidden] { display: none !important; }
+</style>
+<h1>Skip objects mid-print</h1>
+<form id="form">
+  <label>Access code <input id="code" type="password" autocomplete="off" size="12"></label>
+  <label>Printer IP (optional) <input id="ip" size="15"></label>
+  <label>Serial (optional) <input id="serial" size="17"></label>
+  <button id="connect">Connect</button>
+  <label class="row"><input id="remember" type="checkbox"> Remember (saved as plain text on this computer)</label>
+</form>
+<p id="msg" role="status"></p>
+<div id="main" hidden>
+  <div><svg id="map" role="img" aria-label="Plate seen from above"></svg><small>Plate from above. The bottom edge is the front.</small></div>
+  <div><b id="job"></b><p id="progress"></p><div id="list"></div><p><button id="skip" disabled>Skip selected</button></p></div>
+</div>
+<script>
+const info = __INFO__, $ = id => document.getElementById(id), chosen = new Set();
+let view = null, busy = false;
+$("ip").value = info.ip;
+if (info.saved) $("code").placeholder = "saved";
+
+function say(text, bad) { $("msg").textContent = text; $("msg").className = bad ? "bad" : ""; }
+async function call(path, body = {}) {
+  const r = await fetch(path, { method: "POST", headers: { "X-Token": info.token }, body: JSON.stringify(body) });
+  const data = await r.json();
+  if (!r.ok) throw Error(data.error);
+  return data;
+}
+function toggle(id) { chosen.has(id) ? chosen.delete(id) : chosen.add(id); draw(); }
+function svg(tag, attrs) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
+}
+function draw() {
+  const can = o => view.active && view.online && view.labelled && o.status === "printing";
+  for (const id of [...chosen]) if (!view.objects.some(o => o.id === id && can(o))) chosen.delete(id);
+  $("main").hidden = false;
+  $("job").textContent = view.name;
+  $("progress").textContent = `${view.online ? view.state : "OFFLINE"}, layer ${view.layer} of ${view.total}` +
+    (view.labelled ? "" : ". Sliced without 'Label objects', so skipping won't work.");
+  const size = Math.max(180, ...view.objects.flatMap(o => o.box ? [o.box[2], o.box[3]] : [])) > 180
+    ? Math.max(256, ...view.objects.flatMap(o => o.box ? [o.box[2], o.box[3]] : [])) : 180;
+  $("map").setAttribute("viewBox", `0 0 ${size} ${size}`);
+  $("map").replaceChildren(); $("list").replaceChildren();
+  for (const o of view.objects) {
+    if (o.box) {
+      const [x0, y0, x1, y1] = o.box;
+      const r = svg("rect", { x: x0, y: size - y1, width: x1 - x0, height: y1 - y0, rx: 2, class: o.status + (chosen.has(o.id) ? " on" : "") });
+      if (can(o)) r.onclick = () => toggle(o.id);
+      const t = svg("text", { x: (x0 + x1) / 2, y: size - (y0 + y1) / 2 });
+      t.textContent = o.id;
+      $("map").append(r, t);
+    }
+    const l = document.createElement("label"), c = document.createElement("input"), n = document.createElement("span"), s = document.createElement("small");
+    c.type = "checkbox"; c.checked = chosen.has(o.id); c.disabled = !can(o); c.onchange = () => toggle(o.id);
+    n.textContent = `${o.id}  ${o.name}`; s.textContent = o.status;
+    l.append(c, n, s); $("list").append(l);
+  }
+  $("skip").disabled = busy || !chosen.size;
+}
+async function poll() {
+  if (view && !busy) {
+    try {
+      const v = await call("/state");
+      if (!busy) { if (v.job !== view.job) chosen.clear(); view = v; draw(); if ($("msg").className) say(""); }
+    } catch (e) { if (!busy) say(e.message, true); }
+  }
+  setTimeout(poll, 2000);
+}
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  busy = true; $("connect").disabled = true; chosen.clear();
+  say("Connecting and reading the print file. Large files can take a while...");
+  try {
+    view = await call("/connect", { ip: $("ip").value, serial: $("serial").value, code: $("code").value, remember: $("remember").checked });
+    say("Connected. Pick a part on the plate or in the list.");
+  } catch (err) { view = null; $("main").hidden = true; say(err.message, true); }
+  busy = false; $("connect").disabled = false;
+  if (view) draw();
+};
+$("skip").onclick = async () => {
+  const ids = [...chosen], job = view.job;
+  const names = view.objects.filter(o => chosen.has(o.id)).map(o => `${o.id}  ${o.name}`).join("\n");
+  if (!confirm(`Skip these? This can't be undone.\n\n${names}`)) return;
+  busy = true; draw(); say("Skipping...");
+  try { view = await call("/skip", { ids, job }); chosen.clear(); say("Printer confirmed the skip."); }
+  catch (err) { say(err.message, true); }
+  busy = false; draw();
+};
+poll();
+</script>
+</html>
